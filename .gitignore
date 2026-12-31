@@ -1,0 +1,8 @@
+/*
+!/.gitignore
+!/README.md
+!/scripts/
+!/R/
+/scripts/*
+!/scripts/*.py
+!/scripts/*.sh
