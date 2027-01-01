@@ -1,8 +1,15 @@
+# allow-list: ignore everything, then let code back in
 /*
 !/.gitignore
 !/README.md
+
+# cluster scripts: python and slurm only
 !/scripts/
-!/R/
 /scripts/*
 !/scripts/*.py
 !/scripts/*.sh
+
+# R scripts only (no .rds, .csv, or plots saved in R/)
+!/R/
+/R/*
+!/R/*.R
