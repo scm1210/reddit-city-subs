@@ -81,3 +81,7 @@ Every script starts with `source("R/setup.R")`, so run them from the top of the 
 - **Python:** polars, spaCy, vLLM, sentence-transformers, BERTopic, RAPIDS cuML
 - **R** (loaded with `pacman`): tidyverse, arrow, tidylo, tidytext, ggrepel,
   ggwordcloud, maps, NatParksPalettes, gganimate
+## License
+
+The code is released under the [MIT License](LICENSE). The data are not included
+and are not covered by this license.

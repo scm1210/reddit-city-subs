@@ -12,4 +12,4 @@
 # R scripts only (no .rds, .csv, or plots saved in R/)
 !/R/
 /R/*
-!/R/*.R
+!/R/*.R!/LICENSE
