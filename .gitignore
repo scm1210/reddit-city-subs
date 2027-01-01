@@ -2,6 +2,7 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
 
 # cluster scripts: python and slurm only
 !/scripts/
@@ -12,4 +13,4 @@
 # R scripts only (no .rds, .csv, or plots saved in R/)
 !/R/
 /R/*
-!/R/*.R!/LICENSE
+!/R/*.R
