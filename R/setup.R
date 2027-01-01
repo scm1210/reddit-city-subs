@@ -79,6 +79,9 @@ metro_cols <- setNames(natparks.pals("Arches", length(metros), type = "continuou
 cat_cols <- c(emo_anger = "#D55E00", emo_anx = "#E69F00", emo_sad = "#0072B2",
               emo_pos = "#009E73", we = "#CC79A7", i = "#56B4E9")
 
+# city clusters (from distinctiveness.R), in cluster order 1-4; same colors as the pipeline page
+cluster_cols <- c("#CC79A7", "#E69F00", "#009E73", "#0072B2")
+
 # 1st / 2nd / 3rd most distinctive topic in the word clouds
 rank_cols <- c("1" = "#0072B2", "2" = "#E69F00", "3" = "#009E73")
 

@@ -144,6 +144,64 @@ seas_prof |>
   group_by(cat) |>
   summarise(r_gap_lat = cor(winter - summer, lat)) # positive = northern metros shift more in winter
 
+# seasonality by city cluster ----
+# same seasonal profiles, but one line per cluster instead of one per metro (less spaghetti)
+# needs metro_clusters.csv, written by distinctiveness.R
+
+clusters <- read_csv(file.path(tabs, "metro_clusters.csv"), show_col_types = FALSE) |>
+  mutate(cl_name = factor(cl_name, levels = unique(cl_name[order(cl)])))
+cl_fill <- setNames(cluster_cols[seq_len(nlevels(clusters$cl_name))], levels(clusters$cl_name))
+
+seas_cl <- seas_prof |>
+  inner_join(clusters, by = "metro") |>
+  group_by(cat, cl_name, mo) |>
+  summarise(avg = mean(dev), se = sd(dev) / sqrt(n()), n_metros = n(), .groups = "drop") # each metro counts equally
+
+p_seas_cl <- ggplot(seas_cl, aes(mo, avg, color = cl_name, fill = cl_name)) +
+  geom_hline(yintercept = 0, color = "grey70", linewidth = 0.3) +
+  geom_ribbon(aes(ymin = avg - 1.96 * se, ymax = avg + 1.96 * se), alpha = 0.15, color = NA) + # 95% ci across the cluster's metros
+  geom_line(linewidth = 1) +
+  scale_x_continuous(breaks = 1:12, labels = month.abb) +
+  scale_color_manual(values = cl_fill, name = NULL) +
+  scale_fill_manual(values = cl_fill, name = NULL) +
+  facet_wrap(~ cat, ncol = 2, scales = "free_y") +
+  guides(color = guide_legend(nrow = 2), fill = guide_legend(nrow = 2)) +
+  labs(x = NULL, y = "Difference from the metro's yearly average (% of words)",
+       title = "Emotion language has a mild seasonal rhythm", # draft title
+       subtitle = "Average month by city cluster, 2013–2022 · bands = 95% CI across the cluster's metros",
+       caption = cap_liwc) +
+  plot_aes
+p_seas_cl
+
+save_fig(p_seas_cl, "seasonality_by_cluster", "wide")
+# note: the older-industrial cluster has only 3 metros, so its band will be wide
+
+# any liwc category over time, one line per cluster ----
+liwc_time_cl <- function(y, title = NULL) {
+  y_lab <- if (y == "Analytic") unname(liwc_names[y]) else paste0(liwc_names[y], " (% of words)")
+  d_cl <- metro_m |>
+    inner_join(clusters, by = "metro") |>
+    group_by(cl_name, month) |>
+    summarise(avg = mean(.data[[y]]), se = sd(.data[[y]]) / sqrt(n()), .groups = "drop")
+  rng <- range(d_cl$avg, na.rm = TRUE)
+  ggplot() +
+    add_events(rng[1], rng[2]) +
+    geom_ribbon(data = d_cl, aes(month, ymin = avg - 1.96 * se, ymax = avg + 1.96 * se, fill = cl_name), alpha = 0.15) +
+    geom_line(data = d_cl, aes(month, avg, color = cl_name), linewidth = 0.8) +
+    scale_color_manual(values = cl_fill, name = NULL) +
+    scale_fill_manual(values = cl_fill, name = NULL) +
+    guides(color = guide_legend(nrow = 2), fill = guide_legend(nrow = 2)) +
+    coord_cartesian(clip = "off") +
+    labs(x = NULL, y = y_lab,
+         title = title %||% paste0(liwc_names[y], " by city cluster, monthly"),
+         subtitle = "Lines = cluster averages (each metro counts equally) · bands = 95% CI",
+         caption = cap_liwc) +
+    plot_aes
+}
+
+liwc_time_cl("emo_anx")
+liwc_time_cl("we")
+
 # topics ----
 
 metro_topic_m <- load_metro_topics() # metro x month x topic with n, share, label_kw, name

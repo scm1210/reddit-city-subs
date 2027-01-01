@@ -1,443 +1,270 @@
-source("R/setup.R") # packages, theme, names, colors, captions, events, save_fig
+source("R/setup.R") # packages, theme, names, colors, captions, save_fig
 
-# liwc trends, liwc x brfss, topic trends, city signatures, signature maps
+# how distinctive is each metro's conversation, and are cities becoming more alike?
 # titles marked "draft title" are placeholders: rewrite them in your own words
 
-metro_w <- read_parquet(file.path(tabs, "liwc_metro_week.parquet"))
-metro_m <- read_parquet(file.path(tabs, "liwc_metro_month.parquet"))
-brfss   <- read_parquet(file.path(tabs, "brfss_metro_avg.parquet"))
+metro_topic_m <- load_metro_topics() # metro x month x topic with n, share, name
 
-# checks
-# nrow(metro_w); range(metro_w$week); n_distinct(metro_w$metro)
-# nrow(metro_m); range(metro_m$month)
-# summary(metro_m$n_users)
+# city similarity ----
 
-# metro-level liwc x brfss ----
-
-# one number per metro: average of its monthly scores, 2013-2023
-metro_liwc <- metro_m |>
-  group_by(metro) |>
-  summarise(across(all_of(cats), mean))
-
-# join to brfss (27 metros; detroit, sandiego, vegas have no brfss after 2012)
-mb <- metro_liwc |> inner_join(brfss, by = "metro")
-nrow(mb) # should be 27
-
-# correlations: liwc categories (rows) x health outcomes (columns)
-# pairwise since one metro is missing stroke
-r <- cor(mb[cats], mb[outcomes], use = "pairwise.complete.obs")
-round(r, 2)
-
-# scatter function: one point per metro
-metro_scatter <- function(x, y, title = NULL) {
-  ok <- complete.cases(mb[c(x, y)])
-  r_xy <- cor(mb[[x]][ok], mb[[y]][ok])
-  ci <- tanh(atanh(r_xy) + c(-1.96, 1.96) / sqrt(sum(ok) - 3)) # 95% ci for r (fisher z)
-  mb |>
-    ggplot(aes(.data[[x]], .data[[y]], label = metro_names[metro], color = metro)) +
-    geom_smooth(aes(group = 1), method = "lm", se = TRUE, color = "grey60", fill = "grey85") + # one line for all metros, with 95% band
-    geom_point(aes(shape = thin), size = 2.5) +
-    geom_text_repel(size = 3, family = font, max.overlaps = 30, show.legend = FALSE) +
-    scale_color_manual(values = metro_cols, guide = "none") + # names already label the points
-    scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 1), guide = "none") + # hollow = san francisco (3 yrs brfss)
-    labs(x = unname(liwc_names[x]), y = unname(brfss_names[y]),
-         title = title %||% paste0(liwc_names[x], " and ", sub(" \\(%\\)", "", brfss_names[y])),
-         subtitle = paste0("r = ", sprintf("%.2f", r_xy), " [95% CI ", sprintf("%.2f", ci[1]), ", ", sprintf("%.2f", ci[2]), "] across ",
-                           sum(ok), " metros · band = 95% CI of the fit · hollow point = only 3 years of CDC data"),
-         caption = cap_brfss) +
-    plot_aes
-}
-
-p_bmi <- metro_scatter("focuspast", "bmi") # draft title goes in title = "..."
-p_dep <- metro_scatter("we", "depression")
-metro_scatter("emo_sad", "depression")
-metro_scatter("i", "depression")
-
-save_fig(p_bmi, "scatter_pastfocus_obesity", "square")
-save_fig(p_dep, "scatter_we_depression", "square")
-
-# liwc over time ----
-
-# all-metro average, each metro counts equally, with a 95% ci across metros
-overall_m <- metro_m |>
-  group_by(month) |>
-  summarise(across(all_of(cats), list(avg = mean, se = ~ sd(.x) / sqrt(n()))), .groups = "drop")
-
-liwc_time = function(y, title = NULL){
-  y_lab <- if (y == "Analytic") unname(liwc_names[y]) else paste0(liwc_names[y], " (% of words)") # analytic isn't a percentage
-  rng <- range(metro_m[[y]], na.rm = TRUE) # for placing the event labels
-  ggplot() + # empty: each layer brings its own data
-    add_events(rng[1], rng[2]) +           # shaded ranges, dashed lines, labels
-    geom_line(data = metro_m, aes(month, .data[[y]], group = metro, color = metro),
-              alpha = 0.35, linewidth = 0.4) +
-    geom_ribbon(data = overall_m, aes(month, ymin = .data[[paste0(y, "_avg")]] - 1.96 * .data[[paste0(y, "_se")]],
-                                      ymax = .data[[paste0(y, "_avg")]] + 1.96 * .data[[paste0(y, "_se")]]),
-                fill = "black", alpha = 0.2) +                             # 95% ci of the average
-    geom_line(data = overall_m, aes(month, .data[[paste0(y, "_avg")]]),
-              color = "black", linewidth = 1.2) +
-    scale_color_manual(values = metro_cols) +
-    coord_cartesian(clip = "off") +
-    labs(x = NULL, y = y_lab, color = NULL,
-         title = title %||% paste0(liwc_names[y], " in city subreddits, monthly"),
-         subtitle = "Thin lines = metros · black = average of all 30 metros, with 95% CI",
-         caption = cap_liwc) +
-    plot_aes +
-    theme(legend.position = "none")
-}
-
-p_anx <- liwc_time("emo_anx") # draft title goes in title = "..."
-p_we  <- liwc_time("we")
-liwc_time("Analytic")
-liwc_time("i")
-# for (v in cats) print(liwc_time(v)) # flip through all of them
-
-save_fig(p_anx, "liwc_anxiety_monthly", "wide")
-save_fig(p_we, "liwc_we_monthly", "wide")
-
-# seasonality (for the caveat) ----
-# compare each month with its own metro and year, so trends and covid don't swamp the seasonal pattern
-
-seas_cats <- c("emo_sad", "emo_pos")
-
-seas_prof <- metro_m |>
-  mutate(yr = year(month), mo = month(month)) |>
-  filter(yr <= 2022) |>                                    # full years only
-  group_by(metro, yr) |>
-  mutate(across(all_of(seas_cats), \(v) v - mean(v))) |>   # deviation from that metro-year's average
-  group_by(metro, mo) |>
-  summarise(across(all_of(seas_cats), mean), .groups = "drop") |> # average seasonal profile per metro
-  left_join(select(coords, metro, lat), by = "metro") |>
-  pivot_longer(all_of(seas_cats), names_to = "cat", values_to = "dev") |>
-  mutate(cat = factor(liwc_names[cat], levels = liwc_names[seas_cats]))
-
-# all-metro average by month, with 95% ci across metros
-seas_avg <- seas_prof |>
-  group_by(cat, mo) |>
-  summarise(avg = mean(dev), se = sd(dev) / sqrt(n()), .groups = "drop")
-
-p_seas <- ggplot() +
-  geom_hline(yintercept = 0, color = "grey70", linewidth = 0.3) +
-  geom_line(data = seas_prof, aes(mo, dev, group = metro, color = lat), linewidth = 0.5, alpha = 0.7) +
-  geom_ribbon(data = seas_avg, aes(x = mo, ymin = avg - 1.96 * se, ymax = avg + 1.96 * se),
-              fill = "grey20", alpha = 0.3) +                       # 95% ci of the average
-  geom_line(data = seas_avg, aes(mo, avg), color = "black", linewidth = 0.9) +
-  scale_x_continuous(breaks = 1:12, labels = month.abb) +
-  scale_color_gradient(low = "#E69F00", high = "#0072B2", name = "Latitude (°N)") + # south = orange, north = blue
-  facet_wrap(~ cat, ncol = 2, scales = "free_y") +
-  labs(x = NULL, y = "Difference from the metro's yearly average (% of words)",
-       title = "Emotion language has a mild seasonal rhythm", # draft title
-       subtitle = "Each line = one metro's average month, 2013–2022 · black = all metros, with 95% CI",
-       caption = cap_liwc) +
-  plot_aes +
-  theme(legend.key.width = unit(2.5, "lines"))
-p_seas
-
-save_fig(p_seas, "seasonality_sad_pos", "wide")
-
-# does the winter-summer gap grow with latitude?
-seas_prof |>
-  mutate(season = case_when(mo %in% c(12, 1, 2) ~ "winter", mo %in% c(6, 7, 8) ~ "summer")) |>
-  filter(!is.na(season)) |>
-  group_by(cat, metro, lat, season) |>
-  summarise(dev = mean(dev), .groups = "drop") |>
-  pivot_wider(names_from = season, values_from = dev) |>
-  group_by(cat) |>
-  summarise(r_gap_lat = cor(winter - summer, lat)) # positive = northern metros shift more in winter
-
-# topics ----
-
-metro_topic_m <- load_metro_topics() # metro x month x topic with n, share, label_kw, name
-
-# should add to 100
-# metro_topic_m |> group_by(metro, month) |> summarise(tot = sum(share)) |> summary()
-
-# biggest topics overall
-top_topics <- metro_topic_m |>
-  group_by(topic, name) |>
-  summarise(share = mean(share), .groups = "drop") |>
-  arrange(desc(share))
-print(top_topics, n = 20)
-
-# biggest jump: 2020 average vs 2019 average
-metro_topic_m |>
-  mutate(yr = year(month)) |>
-  filter(yr %in% c(2019, 2020)) |>
-  group_by(topic, name, yr) |>
-  summarise(share = mean(share), .groups = "drop") |>
-  pivot_wider(names_from = yr, values_from = share, names_prefix = "y") |>
-  mutate(change = y2020 - y2019) |>
-  arrange(desc(change)) |>
-  print(n = 15)
-
-# all-metro average per topic, each metro counts equally, with a 95% ci across metros
-overall_topic_m <- metro_topic_m |>
-  group_by(month, topic) |>
-  summarise(se = sd(share) / sqrt(n()), share = mean(share), .groups = "drop")
-
-topic_time <- function(t, title = NULL) {
-  d_t <- filter(metro_topic_m, topic == t)
-  rng <- range(d_t$share, na.rm = TRUE)
-  ggplot() +
-    add_events(rng[1], rng[2]) +
-    geom_line(data = d_t, aes(month, share, group = metro, color = metro),
-              alpha = 0.35, linewidth = 0.4) +
-    geom_ribbon(data = filter(overall_topic_m, topic == t),
-                aes(month, ymin = share - 1.96 * se, ymax = share + 1.96 * se),
-                fill = "black", alpha = 0.2) +                             # 95% ci of the average
-    geom_line(data = filter(overall_topic_m, topic == t),
-              aes(month, share), color = "black", linewidth = 1.2) +
-    scale_color_manual(values = metro_cols) +
-    coord_cartesian(clip = "off") +
-    labs(x = NULL, y = "% of topic-assigned posts", color = NULL,
-         title = title %||% topic_lab$name[topic_lab$topic == t],
-         subtitle = "Thin lines = metros · black = average of all 30 metros, with 95% CI",
-         caption = cap_topics) +
-    plot_aes +
-    theme(legend.position = "none")
-}
-
-p_covid <- topic_time(52)   # covid
-p_prot  <- topic_time(26)   # protests
-topic_time(174)             # unemployment
-topic_time(116)             # cost of living / moving
-# for (t in head(top_topics$topic, 25)) print(topic_time(t)) # the 25 biggest topics
-
-save_fig(p_covid, "topic_covid_monthly", "wide")
-save_fig(p_prot, "topic_protests_monthly", "wide")
-
-# city signatures: weighted log-odds ----
-# (city similarity and distinctiveness by year are in distinctiveness.R)
-
-sig <- metro_topic_m |>
-  group_by(metro, topic, name) |>
+# metro x topic shares, pooled 2013-2023
+prof <- metro_topic_m |>
+  group_by(metro, topic) |>
   summarise(n = sum(n), .groups = "drop") |>
-  bind_log_odds(set = metro, feature = topic, n = n) # adds log_odds_weighted (a z-score)
-
-# top 5 per metro
-top_sig <- sig |>
   group_by(metro) |>
-  slice_max(log_odds_weighted, n = 5) |>
+  mutate(share = n / sum(n)) |>
+  ungroup() |>
+  filter(topic != 148) |> # place-talk artifact tracks masking, not content
+  select(-n) |>
+  pivot_wider(names_from = topic, values_from = share, values_fill = 0)
+
+m <- scale(as.matrix(prof[, -1])) # z-score each topic across metros so big common topics don't dominate
+rownames(m) <- prof$metro
+
+metro_r <- cor(t(m))                                       # metro x metro similarity
+hc <- hclust(as.dist(1 - metro_r), method = "average")     # cluster on distance = 1 - r
+plot(hc, main = "Metros clustered by topic profile", xlab = "", sub = "")
+
+# how many clusters? average silhouette width for k = 2 to 8 (higher = cleaner clusters)
+sil <- map_dbl(2:8, \(kk) mean(cluster::silhouette(cutree(hc, k = kk), as.dist(1 - metro_r))[, "sil_width"]))
+tibble(k = 2:8, silhouette = round(sil, 3))
+
+# who's in each cluster at a few k's (singletons = one-metro clusters)
+for (kk in 3:5) {
+  cat("\nk =", kk, "\n")
+  cutree(hc, k = kk) |> enframe("metro", "cluster") |> mutate(metro = metro_names[metro]) |>
+    group_by(cluster) |> summarise(metros = paste(metro, collapse = ", ")) |> print()
+}
+
+# cut the tree into k clusters; check the boxes on the dendrogram and change k if needed
+k <- 4 # pick from the silhouette table and the lists above
+rect.hclust(hc, k = k, border = "red")
+
+ord <- hc$labels[hc$order] # metro order along the heatmap axes
+n_m <- length(ord)
+
+# cluster membership, renumbered top to bottom along the diagonal
+clus <- tibble(metro = names(cutree(hc, k = k)), cluster = cutree(hc, k = k)) |>
+  mutate(pos = match(metro, ord))
+
+blocks <- clus |>
+  group_by(cluster) |>
+  summarise(lo = min(pos), hi = max(pos), .groups = "drop") |> # clusters are contiguous in tree order
+  arrange(lo) |>
+  mutate(cl = row_number())
+
+clus <- clus |> left_join(select(blocks, cluster, cl), by = "cluster")
+clus |> arrange(pos) |> print(n = 30) # look at who's in each cluster, then name them below
+
+# names for the cluster labels: replace with your own once you see who's in each
+# (in order down the diagonal, matching cl in the printout above)
+cl_names <- paste("Cluster", seq_len(k))
+# names used on the pipeline page for k = 4 (check they still match the printout):
+# cl_names <- c("Texas and the Gulf", "Sun Belt and interior growth", "Older industrial", "Big coastal and northern")
+blocks <- blocks |> mutate(cl_name = cl_names[cl])
+
+# save cluster membership so other scripts can group metros by cluster (aggregate, no users)
+clus |>
+  left_join(select(blocks, cl, cl_name), by = "cl") |>
+  select(metro, cl, cl_name) |>
+  write_csv(file.path(tabs, "metro_clusters.csv"))
+
+# heatmap in cluster order, with a box around each cluster
+sim_long <- as_tibble(metro_r, rownames = "a") |>
+  pivot_longer(-a, names_to = "b", values_to = "r") |>
+  mutate(x = match(a, ord), y = match(b, ord)) # numeric positions so boxes and labels line up
+
+p_sim <- ggplot() +
+  geom_tile(data = sim_long, aes(x, y, fill = r)) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                       name = "Similarity (r)") +
+  geom_rect(data = blocks, aes(xmin = lo - 0.5, xmax = hi + 0.5, ymin = lo - 0.5, ymax = hi + 0.5),
+            fill = NA, color = "black", linewidth = 0.8) +
+  geom_text_repel(data = blocks, aes(x = n_m + 0.6, y = (lo + hi) / 2, label = cl_name),
+                  hjust = 0, direction = "y", nudge_x = 0.8, segment.size = 0.3,
+                  size = 3.5, family = font, seed = 42) + # spreads labels so they don't overlap
+  scale_x_continuous(breaks = 1:n_m, labels = metro_names[ord], expand = c(0, 0)) +
+  scale_y_continuous(breaks = 1:n_m, labels = metro_names[ord], expand = c(0, 0)) +
+  coord_fixed(clip = "off") +
+  labs(x = NULL, y = NULL,
+       title = "Which metros talk alike?", # draft title
+       subtitle = "Correlation between metros' topic mixes, 2013–2023; boxes = clusters",
+       caption = cap_topics) +
+  plot_aes +
+  theme(axis.text = element_text(size = 8),                 # 30 names need small text
+        axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
+        axis.line = element_blank(), axis.ticks = element_blank(),
+        legend.position = "right",                          # legend beside, not under, the square
+        plot.margin = margin(10, 130, 10, 10))              # room on the right for cluster names
+
+save_fig(p_sim, "metro_similarity", "square") # don't print in the pane; open the png
+
+# distinctiveness by year (jensen-shannon divergence) ----
+
+# jensen-shannon divergence: distance between two distributions (0 = identical)
+jsd <- function(p, q) {
+  mid <- (p + q) / 2
+  kl <- function(a, b) sum(ifelse(a > 0, a * log2(a / b), 0))
+  0.5 * kl(p, mid) + 0.5 * kl(q, mid)
+}
+
+yr_prof <- metro_topic_m |>
+  mutate(yr = year(month)) |>
+  filter(yr <= 2022) |> # 2023 is only 3 months
+  group_by(metro, yr, topic) |>
+  summarise(n = sum(n), .groups = "drop") |>
+  group_by(metro, yr) |>
+  mutate(p = n / sum(n)) |>        # metro's topic mix that year
+  group_by(yr, topic) |>
+  mutate(q = mean(p)) |>           # all-metro average mix that year
   ungroup()
 
-top_sig |> filter(metro %in% c("saltlakecity", "vegas", "neworleans", "boston"))
+distinct_yr <- yr_prof |>
+  group_by(metro, yr) |>
+  summarise(jsd = jsd(p, q), .groups = "drop")
 
-p_sig <- top_sig |>
-  mutate(name = reorder_within(name, log_odds_weighted, metro)) |> # sort bars within each panel
-  ggplot(aes(log_odds_weighted, name, fill = metro)) +
-  geom_col(show.legend = FALSE) +
-  scale_y_reordered() +
-  scale_fill_manual(values = metro_cols) +
-  facet_wrap(~ metro, scales = "free_y", ncol = 5, labeller = as_labeller(metro_names)) +
-  labs(x = "How much more than other cities (weighted log-odds, z)", y = NULL,
-       title = "What each city talks about more than anywhere else", # draft title
-       subtitle = "Top 5 most distinctive topics per metro, 2013–2023",
-       caption = cap_sig) +
-  plot_aes +
-  theme(axis.text.y = element_text(size = 7))
+# average by year, and change vs 2019
+distinct_yr |>
+  group_by(yr) |>
+  summarise(mean_jsd = mean(jsd), sd = sd(jsd)) |>
+  mutate(change_vs_2019 = round(mean_jsd / mean_jsd[yr == 2019] - 1, 3))
 
-save_fig(p_sig, "signatures_bars", "tall") # too big for the plot pane
+# most and least distinctive metros overall
+distinct_yr |> group_by(metro) |> summarise(jsd = mean(jsd)) |> arrange(desc(jsd)) |> print(n = 30)
 
-# map of signature topics ----
+# plot: one line per metro, black = all-metro average with its 95% ci
+# the band is built inside the function, so every jsd plot gets one
+jsd_plot <- function(dat, y, title, subtitle) {
+  avg <- dat |>
+    group_by(yr) |>
+    summarise(avg = mean(.data[[y]]), se = sd(.data[[y]]) / sqrt(n()), .groups = "drop") |>
+    mutate(lo = avg - 1.96 * se, hi = avg + 1.96 * se)      # 95% ci across the 30 metros
+  print(avg)                                                  # check: the band's numbers
+
+  ggplot() +
+    annotate("rect", xmin = 2019.5, xmax = 2020.5, ymin = -Inf, ymax = Inf,  # shade 2020
+             fill = "grey50", alpha = 0.12) +
+    annotate("text", x = 2020, y = max(dat[[y]]), label = "COVID-19",
+             vjust = -0.5, size = 3, color = "grey25", family = font) +
+    geom_line(data = dat, aes(yr, .data[[y]], group = metro, color = metro), alpha = 0.35) +
+    geom_ribbon(data = avg, aes(x = yr, ymin = lo, ymax = hi),  # 95% ci, drawn over the metro lines
+                fill = "grey20", alpha = 0.35) +
+    geom_line(data = avg, aes(yr, avg), color = "black", linewidth = 0.9) +
+    geom_text_repel(data = filter(dat, yr == 2022), # label each line at its last point
+                    aes(yr, .data[[y]], label = metro_names[metro], color = metro),
+                    hjust = 0, nudge_x = 0.3, direction = "y", # push right, spread up/down only
+                    segment.alpha = 0.4, size = 3, family = font, max.overlaps = 50) +
+    scale_color_manual(values = metro_cols) +
+    scale_x_continuous(breaks = 2013:2022, expand = expansion(mult = c(0.02, 0.2))) + # room on the right
+    coord_cartesian(clip = "off") +
+    labs(x = NULL, y = "Distance from the average city's topic mix (JSD)", color = NULL,
+         title = title, subtitle = subtitle, caption = cap_topics) +
+    plot_aes +
+    theme(legend.position = "none")
+}
+
+p_jsd <- jsd_plot(distinct_yr, "jsd",
+                  title = "COVID-19 briefly made every city sound the same", # draft title
+                  subtitle = "Higher = more distinctive · thin lines = metros · black = average, with 95% CI")
+
+save_fig(p_jsd, "distinctiveness_by_year", "wide")
+
+# robustness: does sample size drive distinctiveness? ----
+
+# smaller metro-years have noisier topic mixes, which look more distinctive
+vol <- yr_prof |> group_by(metro, yr) |> summarise(n = sum(n), .groups = "drop")
+
+distinct_yr |>
+  left_join(vol, by = c("metro", "yr")) |>
+  summarise(r_jsd_size = cor(jsd, log(n)))
+
+# fix: resample every metro-year to the same number of texts, recompute jsd, repeat 100 times
+target <- min(vol$n) # smallest metro-year sets the sample size
+target
+# if target is tiny, use a fixed size instead and drop smaller metro-years:
+# target <- 20000; vol <- filter(vol, n >= target); yr_prof <- semi_join(yr_prof, vol, by = c("metro", "yr"))
+
+n_reps <- 100 # enough resamples for a 95% interval
+
+jsd_reps <- map_dfr(1:n_reps, \(rep) {
+  set.seed(rep)
+  yr_prof |>
+    group_by(metro, yr) |>
+    mutate(n_s = as.vector(rmultinom(1, size = target, prob = n)), # resample to equal size
+           p = n_s / target) |>
+    group_by(yr, topic) |>
+    mutate(q = mean(p)) |>
+    group_by(metro, yr) |>
+    summarise(jsd = jsd(p, q), .groups = "drop") |>
+    mutate(rep = rep)
+})
+
+# average over resamples, per metro-year
+jsd_sub <- jsd_reps |>
+  group_by(metro, yr) |>
+  summarise(jsd_eq = mean(jsd), .groups = "drop")
+
+# check: how much the all-metro average moves across the 100 resamples (usually very little)
+band_eq <- jsd_reps |>
+  group_by(yr, rep) |>
+  summarise(avg = mean(jsd), .groups = "drop") |>
+  group_by(yr) |>
+  summarise(lo = quantile(avg, 0.025), hi = quantile(avg, 0.975), .groups = "drop")
+band_eq
+
+# compare with the original
+comp <- distinct_yr |> left_join(jsd_sub, by = c("metro", "yr"))
+
+comp |> summarise(r = cor(jsd, jsd_eq))                    # same story?
+
+comp |>                                                    # does the 2020 dip hold?
+  group_by(yr) |>
+  summarise(jsd_eq = mean(jsd_eq)) |>
+  mutate(change_vs_2019 = round(jsd_eq / jsd_eq[yr == 2019] - 1, 3))
+
+comp |>                                                    # who moved?
+  group_by(metro) |>
+  summarise(jsd = mean(jsd), jsd_eq = mean(jsd_eq)) |>
+  mutate(rank = rank(-jsd), rank_eq = rank(-jsd_eq), moved = rank - rank_eq) |>
+  arrange(rank_eq) |>
+  print(n = 30)
+
+p_jsd_eq <- jsd_plot(comp, "jsd_eq",
+                     title = "COVID-19 briefly made every city sound the same", # draft title
+                     subtitle = paste0("Every metro-year resampled to ", format(target, big.mark = ","),
+                                       " posts (100 resamples) · black = average, with 95% CI"))
+
+save_fig(p_jsd_eq, "distinctiveness_by_year_equal_n", "wide")
+
+# distinctiveness map ----
+# each metro's average distinctiveness (equal-size version, so small subs aren't inflated)
 
 states <- map_data("state")
 
-# top 3 distinctive topics per metro, leaving out place talk (148) and trolling (9)
-top3 <- sig |>
-  filter(!topic %in% c(148, 9)) |>
+jsd_map <- comp |>
   group_by(metro) |>
-  slice_max(log_odds_weighted, n = 3) |>
-  ungroup()
-
-# one label per metro: city name, then its 3 topic names
-map_lab <- top3 |>
-  group_by(metro) |>
-  summarise(lab = paste(name, collapse = "\n"), .groups = "drop") |>
-  mutate(lab = paste0(metro_names[metro], "\n", lab)) |>
+  summarise(jsd = mean(jsd_eq), .groups = "drop") |>
   left_join(coords, by = "metro")
 
-p_map <- ggplot() +
+p_jsd_map <- ggplot() +
   geom_polygon(data = states, aes(long, lat, group = group),
                fill = "#F3EFE6", color = "white", linewidth = 0.4) +
-  geom_point(data = map_lab, aes(lon, lat, color = metro), size = 3) +
-  geom_label_repel(data = map_lab, aes(lon, lat, label = lab, color = metro),
-                   size = 2.3, family = font, lineheight = 0.9,
-                   fill = alpha("white", 0.9), label.size = 0, label.padding = unit(0.2, "lines"),
-                   box.padding = 0.5, min.segment.length = 0, segment.size = 0.3,
-                   max.overlaps = 50, seed = 42, show.legend = FALSE) +
-  scale_color_manual(values = metro_cols, guide = "none") +
+  geom_point(data = jsd_map, aes(lon, lat, color = jsd, size = jsd)) +
+  geom_text_repel(data = jsd_map, aes(lon, lat, label = metro_names[metro]),
+                  size = 3, family = font, color = "grey20", seed = 42,
+                  min.segment.length = 0, segment.size = 0.2, max.overlaps = 50) +
+  scale_color_gradient(low = "#C6DBEF", high = "#08306B", name = "Distinctiveness (JSD)") +
+  scale_size(range = c(2, 9), guide = "none") +             # bigger = more distinctive
   coord_map("albers", lat0 = 29.5, lat1 = 45.5) +
-  labs(title = "What each city talks about more than anywhere else", # draft title
-       subtitle = "Top 3 most distinctive topics per metro, 2013–2023",
-       caption = cap_sig) +
+  labs(title = "Las Vegas, San Francisco, and New York have the most distinctive conversations", # draft title
+       subtitle = "Average distance from the typical city's topic mix, 2013–2022 (equal sample sizes)",
+       caption = cap_topics) +
   theme_void(base_family = font) +
-  theme(plot.title = element_text(size = 18, hjust = 0.5),
-        plot.subtitle = element_text(size = 11, hjust = 0.5, color = "grey35"),
+  theme(plot.title = element_text(size = 16, hjust = 0.5),
+        plot.subtitle = element_text(size = 11, hjust = 0.5, color = "grey35", margin = margin(b = 6)),
         plot.caption = element_text(size = 8.5, hjust = 0.5, color = "grey45"),
+        legend.position = "bottom",
+        legend.key.width = unit(2.5, "lines"),
         plot.background = element_rect(fill = "white", color = NA))
 
-save_fig(p_map, "signature_map", "map")
-
-# word clouds of signature topics ----
-
-tw <- read_parquet(file.path(tabs, "topic_words.parquet")) # topic, rank, word, weight
-
-# words from each metro's top 3 topics, sized by topic-word weight x how distinctive the topic is
-cloud <- top3 |>
-  group_by(metro) |>
-  mutate(t_rank = rank(-log_odds_weighted)) |>          # 1 = metro's most distinctive topic
-  ungroup() |>
-  inner_join(tw, by = "topic", relationship = "many-to-many") |>
-  mutate(size = weight * log_odds_weighted,
-         stem = wordStem(word)) |>                      # casino/casinos -> one word
-  group_by(metro, stem) |>
-  summarise(word = word[which.max(size)],              # keep the version with the biggest weight
-            t_rank = t_rank[which.max(size)],          # and the topic it mostly comes from
-            size = sum(size), .groups = "drop") |>
-  group_by(metro) |>
-  slice_max(size, n = 25, with_ties = FALSE) |>
-  filter(!map_lgl(word, \(w) !str_detect(w, " ") &&
-                    any(str_detect(word[str_detect(word, " ")], paste0("\\b", w, "\\b"))))) |> # drop "gras" if "mardi gras" is there
-  mutate(size = sqrt(size / max(size))) |>  # scale within metro; sqrt compresses big outliers like "mormon"
-  ungroup()
-
-cloud_plot <- function(dat) {
-  ggplot(dat, aes(label = word, size = size, color = factor(t_rank))) +
-    geom_text_wordcloud(family = font, seed = 42, eccentricity = 1, rm_outside = TRUE) +
-    scale_size_area(max_size = 6, guide = "none") +
-    scale_color_manual(values = rank_cols,
-                       labels = c("Most distinctive topic", "2nd", "3rd"), name = NULL) +
-    facet_wrap(~ metro, ncol = 5, labeller = as_labeller(metro_names)) +
-    labs(title = "Each city's signature, in its own words", # draft title
-         subtitle = "Words from each metro's 3 most distinctive topics, 2013–2023",
-         caption = cap_sig) +
-    theme_void(base_family = font) +
-    theme(strip.text = element_text(size = 11, margin = margin(b = 4)),
-          plot.title = element_text(size = 18, hjust = 0.5),
-          plot.subtitle = element_text(size = 11, hjust = 0.5, color = "grey35", margin = margin(b = 10)),
-          plot.caption = element_text(size = 8.5, hjust = 0.5, color = "grey45"),
-          plot.background = element_rect(fill = "white", color = NA),
-          legend.position = "bottom",
-          legend.text = element_text(size = 11),
-          panel.spacing = unit(1, "lines"))
-}
-
-# preview a few metros in the pane
-cloud_plot(filter(cloud, metro %in% c("saltlakecity", "vegas", "neworleans", "boston")))
-
-save_fig(cloud_plot(cloud), "signature_clouds", "tall") # too big for the plot pane
-
-# word clouds on the map ----
-
-# project lon/lat to albers x/y (same projection as before) so annotation_custom works
-proj <- function(lon, lat) {
-  p <- mapproject(lon, lat, projection = "albers", parameters = c(29.5, 45.5))
-  tibble(x = p$x, y = p$y)
-}
-
-states_p <- states |> mutate(proj(long, lat))
-
-# cloud box size as a share of the map width
-w <- diff(range(states_p$x, na.rm = TRUE)) * 0.12
-h <- w * 0.75
-
-# nudges in cloud-widths (dx right, dy up); 0 = cloud sits on its city
-nudges <- tribble(
-  ~metro,               ~dx,  ~dy,
-  "seattle",           -0.5,  0.6,
-  "portland",          -1.2, -0.5,
-  "sanfrancisco",      -1.2,  0.1,
-  "losangeles",        -1.1, -0.5,
-  "sandiego",          -0.2, -1.2,
-  "vegas",             -0.2,  0.3,
-  "phoenix",            0.2, -0.4,
-  "minneapolis_stpaul",-0.4,  0.5,
-  "chicago",            0.1,  1.3,
-  "detroit",            0.9,  1.1,
-  "kansascity",        -0.6,  0.1,
-  "stlouis",           -0.3,  0.9,  # up into the empty space below minneapolis/chicago
-  "atlanta",            0.2, -1.3,  # down into south georgia, away from new orleans
-  "charlotte",          0.5, -1.0,
-  "raleigh",            1.2, -1.0,  # below baltimore, left of dc
-  "washingtondc",       2.0, -1.5,  # further right, off the coast
-  "baltimore",          1.8, -0.6,  # spread the northeast stack
-  "philadelphia",       1.8,  0.2,
-  "nyc",                1.5,  1.0,
-  "boston",             1.2,  1.6,
-  "dallas",             0.0,  0.9,
-  "austin",            -0.8, -0.8,
-  "houston",            0.6, -1.0,
-  "orlando",            1.2,  0.0,  # down a little, clear of raleigh
-  "tampa",             -0.4, -1.0
-)
-
-coords_p <- coords |>
-  mutate(proj(lon, lat)) |>
-  left_join(nudges, by = "metro") |>
-  mutate(across(c(dx, dy), \(v) replace_na(v, 0)),
-         cx = x + dx * w,  # where the cloud sits
-         cy = y + dy * h)
-
-# top 12 words per metro for the small clouds
-cloud_small <- cloud |>
-  group_by(metro) |>
-  slice_max(size, n = 12, with_ties = FALSE) |>
-  ungroup()
-
-# fewer, bigger words for the instagram version (readable at phone size)
-cloud_ig <- cloud |>
-  group_by(metro) |>
-  slice_max(size, n = 8, with_ties = FALSE) |>
-  ungroup()
-
-# one small cloud per metro, as a grob (no box, no padding)
-make_cloud <- function(mt, dat, max_size) {
-  p <- ggplot(filter(dat, metro == mt), aes(label = word, size = size, color = factor(t_rank))) +
-    geom_text_wordcloud(family = font, seed = 42, eccentricity = 1, rm_outside = TRUE) +
-    scale_size_area(max_size = max_size) +
-    scale_color_manual(values = rank_cols, guide = "none") +
-    labs(title = metro_names[[mt]]) +
-    theme_void(base_family = font) +
-    theme(plot.title = element_text(size = 9, hjust = 0.5, face = "bold"),
-          plot.margin = margin(0, 0, 0, 0))
-  ggplotGrob(p)
-}
-
-# base map: states, leader lines, city points
-base_map <- ggplot() +
-  geom_polygon(data = states_p, aes(x, y, group = group), fill = "#F3EFE6", color = "white", linewidth = 0.4) +
-  geom_segment(data = filter(coords_p, dx != 0 | dy != 0), aes(x, y, xend = cx, yend = cy),
-               color = "grey50", linewidth = 0.25) +
-  geom_point(data = coords_p, aes(x, y), size = 1.2, color = "grey20") +
-  coord_fixed(clip = "off") +
-  labs(title = "What each city talks about more than anywhere else", # draft title
-       subtitle = "Words from each metro's 3 most distinctive topics (blue = most distinctive, orange = 2nd, green = 3rd), 2013–2023",
-       caption = cap_sig) +
-  theme_void(base_family = font) +
-  theme(plot.title = element_text(size = 18, hjust = 0.5),
-        plot.subtitle = element_text(size = 11, hjust = 0.5, color = "grey35"),
-        plot.caption = element_text(size = 8.5, hjust = 0.5, color = "grey45"),
-        plot.background = element_rect(fill = "white", color = NA),
-        plot.margin = margin(5, 40, 5, 40))
-
-# pin each cloud at its (nudged) spot
-add_clouds <- function(p, dat, max_size) {
-  for (i in seq_len(nrow(coords_p))) {
-    p <- p +
-      annotation_custom(make_cloud(coords_p$metro[i], dat, max_size),
-                        xmin = coords_p$cx[i] - w / 2, xmax = coords_p$cx[i] + w / 2,
-                        ymin = coords_p$cy[i] - h / 2, ymax = coords_p$cy[i] + h / 2)
-  }
-  p
-}
-
-pdf(NULL, width = 18, height = 11)  # invisible device so grob building doesn't use the plot pane
-p_cloud_map <- add_clouds(base_map, cloud_small, max_size = 4.5) # desktop: 12 words
-p_cloud_ig  <- add_clouds(base_map, cloud_ig, max_size = 5.5)    # instagram: 8 bigger words
-dev.off()  # close the invisible device
-
-# don't print these in the pane; open the pngs instead
-save_fig(p_cloud_map, "signature_cloud_map", "map")
-
-# instagram landscape: 18 x 11 is ~1.64:1, within instagram's 1.91:1 limit, so no cropping
-# 2160 x 1320 px; instagram scales it to 1080 wide
-ggsave(file.path(figs, "signature_cloud_map_instagram.png"), p_cloud_ig, width = 18, height = 11, dpi = 120)
+save_fig(p_jsd_map, "distinctiveness_map", "map")
